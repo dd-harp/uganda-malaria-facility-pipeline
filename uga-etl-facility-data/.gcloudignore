@@ -1,0 +1,12 @@
+# Ignore large/unnecessary files for Cloud Build
+renv/
+.git/
+*.html
+*.Rproj
+scratch/
+vignettes/
+figures/
+my_paths*.yaml
+README*
+*.Rproj.user
+cloud/

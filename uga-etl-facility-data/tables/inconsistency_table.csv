@@ -1,0 +1,11 @@
+﻿child,parent
+suspected,opd
+micro_pos,micro_tested
+rdt_pos,rdt_tested
+micro_pos_tx,micro_pos
+rdt_pos_tx,rdt_pos
+deaths,cases
+rdt_pos,cases
+micro_pos,cases
+susp_malaria,opd_new
+conf_malaria,tests

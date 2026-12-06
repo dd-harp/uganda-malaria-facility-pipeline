@@ -1,0 +1,165 @@
+---
+title: "Change Data Capture"
+author: "Austin Carter"
+date: "2024-10-18"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(DBI)
+library(RSQLite)
+library(dbplyr)
+library(dplyr)
+```
+
+## Setting up a database
+
+Setting up a database is as simple as creating a `sqlite` file and adding tables to it:
+
+```{r}
+test_db <- DBI::dbConnect(RSQLite::SQLite(), "~/Downloads/test.sqlite")
+example_dt <- data.frame(id1 = c(1, 1, 2, 2), id2 = c(1, 2, 1, 2), value = 5:8, 
+                         version = 1)
+dbWriteTable(conn = test_db, name = "data", value = example_dt, overwrite = T)
+dbListTables(test_db)
+```
+
+Here we've added an example table with two identifying columns,`id1` and `id2`, and one value column, `value`. We can pull this data back out of the database using `dbplyr::tbl` and apply filtering prior to loading of the data. The data is only loaded when needed, or when the `collect()` command is added to the query.
+
+```{r}
+dt <- tbl(test_db, "data") %>%
+  filter(id1 == 1) %>%
+  show_query()
+dt %>% collect()
+```
+
+## Version metadata
+
+Every time we make an addition to our database, we want to keep track of all relevant information associated with that update. We do so by creating a `version_metadata` table in the same database
+
+```{r}
+version_metadata_df <- data.frame(
+  version = 1,
+  user = Sys.info()[["user"]],
+  timestamp = strftime(Sys.time(), tz = "GMT")
+)
+dbWriteTable(test_db, "version_metadata", version_metadata_df, overwrite = T)
+```
+
+Note that we are able to automate the capturing of the user info through `Sys.info()`, and that we are pinning our time stamps to a particular timezone to avoid confusion with write the database arising from varying time-zones.
+
+## Column info
+
+A convenient opportunity arising from using a database that stores multiple tables in one file is the inclusion of a description of your dataset. Here, we add a column info table that details each column and adds convenience binary categorizations of the columns.
+
+```{r}
+# Add table with column information ----
+column_info <- data.frame(
+  column_name = c(
+    "id1",
+    "id2",
+    "value",
+    "version"
+  ),
+  column_description = c(
+    "Identifier 1, the location of the observation",
+    "Identifier 2, the metric observed",
+    "Value, the value of the observation ",
+    "Version, for tracking additions to the database"
+  ),
+  column_type = c(
+    "num",
+    "num",
+    "num",
+    "num"
+  ),
+  is_identifier = c(
+    1,
+    1,
+    0,
+    0
+  ),
+  is_value = c(
+    0,
+    0,
+    1,
+    0
+  )
+)
+column_info
+DBI::dbWriteTable(test_db, "column_info", column_info, overwrite = T)
+```
+
+
+## Adding new data
+
+When we go to add new data to our database, we screen the database to check if any of the new data is already present. We drop any data already present and only add new data. This is true for both new observations, where the set of observation identifiers is not present in the database, and for modified observations, where the set of observation identifiers is present in the database but the value of the observation changed.
+
+```{r}
+new_data = data.frame(
+  id1 = 1,
+  id2 = c(1, 2, 3),
+  value = c(5, 20, 15)
+)
+new_data
+```
+
+This new dataset contains all three types of new data: unmodified pre-existing data, modified pre-existing data, and new data. We screen it against the database by matching on our identifiers and values.
+
+```{r}
+old_data <- tbl(test_db, "data") %>% collect()
+diff <- anti_join(new_data, old_data, by = c("id1", "id2", "value"))
+diff
+```
+
+The `anti_join` function conveniently returns the observations in `new_data` that are new or modified. We now _only_ add the diff to the database with a new version, leaving the unmodified pre-existing data as-is.
+
+```{r}
+diff$version <- 2
+dbWriteTable(test_db, "data", diff, append = T)
+```
+
+In this instance of using `dbWriteTable`, we set the `append` argument to `TRUE`, indicating that we want to tack this data onto the existing table. Now that we have made an addition to the `data` table, we need to update our `version_metadata`.
+
+```{r}
+version_metadata_df <- data.frame(
+  version = 2,
+  user = Sys.info()[["user"]],
+  timestamp = strftime(Sys.time(), tz = "GMT")
+)
+DBI::dbWriteTable(test_db, "version_metadata", version_metadata_df, append = T)
+```
+
+## Pulling a particular version of the data
+
+Now that we have covered database creation and updating, we can begin to actually use our database. One primary use of the database is being able to pull an exact version of the data by reference. At first glance, this seems complicated, as we do not have a single version that spans all observations. For example, if we pull in our complete example data table, we see that we have multiple versions for some observations, while other observations have one of either version 1 or version 2.
+
+```{r}
+tbl(test_db, "data") %>%
+  select(id1, id2, version) %>%
+  collect() %>%
+  unique() %>%
+  arrange(id1, id2, version)
+```
+
+Fear not, we can pull in a particular version by filter to the maximum version less than or equal to the desired version, by set of identifiers.
+
+```{r}
+version_id <- tbl(test_db, "version_metadata") %>%
+  filter(version == max(version, na.rm = T)) %>%
+  pull(version)
+id_vars <- tbl(test_db, "column_info") %>%
+  filter(is_identifier == 1) %>%
+  pull(column_name)
+tbl(test_db, "data") %>% 
+  filter(version <= version_id) %>%
+  group_by(across(all_of(id_vars))) %>%
+  filter(version == max(version, na.rm = T)) %>%
+  ungroup() %>%
+  collect()
+```
+
+We use or auxillary tables to pull in relevant information, like what the most recent version is, and which columns uniquely identify an observation. By storing the `version_id` used to pull a dataset from the database, analyses can be reproduced exactly.
+
+We are now equipped to create, update, and utilize a SQLite database with Change Data Capture!
